@@ -5,3 +5,5 @@ build/
 dist/
 *.spec.bak
 packaging/version_info.txt
+dist-portable/
+build-portable/

@@ -56,10 +56,33 @@ Windows 10/11.
 build.bat
 ```
 
-Produces `dist\AuraEQ\AuraEQ.exe` — no Python installation needed to run it.
-The build is one-dir rather than one-file on purpose: a one-file build unpacks
-~130 MB to a temp directory on *every* launch, which is the wrong trade for an
-app that starts with Windows.
+No Python installation is needed to run the result. Two variants are produced:
+
+| Build | What it is | Use when |
+|---|---|---|
+| `dist\AuraEQ\AuraEQ.exe` | Folder build — the exe **needs the `_internal` folder beside it** | Installed somewhere permanent, and for Start-with-Windows: it starts fastest |
+| `dist-portable\AuraEQ.exe` | One self-contained file, ~92 MB | Copying to another machine or a USB stick |
+
+The folder build is not a single file on purpose: a one-file exe unpacks its
+whole bundle to a temp directory on *every* launch. Moving that exe out of its
+folder on its own gives `Failed to load Python DLL ... python314.dll` — take the
+portable build instead when you want something you can move around freely.
+
+### Logs
+
+A windowed build has no console, so everything goes to
+`%APPDATA%\AuraEQura.log` — startup steps, the resolved devices, whether
+the engine started, and any unhandled exception or Qt warning. It is the first
+place to look if the app does not appear.
+
+### Only one instance runs
+
+The lock is a named mutex, and the "show the window" request is a named event.
+Both are released by Windows when their owner dies. An earlier version used a
+local socket for this, which was a mistake: a named pipe orphaned by a killed
+process still *accepts* a connection and then says nothing, so every later
+launch concluded another instance was live and quietly exited — the app became
+unlaunchable until the stale pipe went away.
 
 ## Tray, autostart and background running
 

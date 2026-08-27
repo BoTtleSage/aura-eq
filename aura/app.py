@@ -11,16 +11,16 @@ import sys
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap
-from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from .config import APP_NAME, ensure_config_dir
+from .logging_setup import setup as setup_logging
+from .single_instance import ShowRequestWatcher, claim, signal_show
 from .state import AppState
 from .ui import theme
 from .ui.main_window import MainWindow
 from .ui.tray import TrayIcon
 
-SERVER_NAME = "AuraEQ.SingleInstance"
 TRAY_FLAGS = {"--tray", "--minimized", "--silent", "/tray"}
 
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
@@ -65,16 +65,6 @@ def build_icon_pixmap(size: int) -> QPixmap:
     return pixmap
 
 
-def _activate_running_instance() -> bool:
-    """Hand off to an instance that is already running, if there is one."""
-    socket = QLocalSocket()
-    socket.connectToServer(SERVER_NAME)
-    if not socket.waitForConnected(400):
-        return False
-    socket.write(b"show")
-    socket.waitForBytesWritten(400)
-    socket.disconnectFromServer()
-    return True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -82,6 +72,9 @@ def main(argv: list[str] | None = None) -> int:
     tray_mode = any(arg.lower() in TRAY_FLAGS for arg in argv[1:])
 
     ensure_config_dir()
+    log = setup_logging(verbose="--verbose" in argv)
+    log.info("start argv=%r frozen=%s", argv[1:], getattr(sys, "frozen", False))
+
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
@@ -95,21 +88,25 @@ def main(argv: list[str] | None = None) -> int:
 
     # A second launch should surface the running one, not start a rival
     # engine fighting for the same endpoints.
-    if _activate_running_instance():
+    if not claim():
+        log.info("another instance owns the lock; asking it to show and exiting")
+        log.info("show request delivered=%s", signal_show())
         return 0
-
-    QLocalServer.removeServer(SERVER_NAME)
-    server = QLocalServer()
-    server.listen(SERVER_NAME)
 
     # Hiding the window must not end the process -- the tray icon owns the
     # app's lifetime from here on.
     app.setQuitOnLastWindowClosed(False)
 
+    log.info("building state")
     state = AppState()
+    log.info("capture=%r output=%r source=%r auto_start=%s",
+             state.capture.name if state.capture else None,
+             state.device.name if state.device else None,
+             state.settings.get("source"), state.settings.get("auto_start"))
     window = MainWindow(state)
 
     tray_available = QSystemTrayIcon.isSystemTrayAvailable()
+    log.info("tray available=%s tray_mode=%s", tray_available, tray_mode)
     tray = None
     if tray_available:
         tray = TrayIcon(state, icon)
@@ -126,15 +123,19 @@ def main(argv: list[str] | None = None) -> int:
         )
         tray_mode = False
 
-    server.newConnection.connect(
-        lambda: _on_second_launch(server, window)
-    )
+    watcher = ShowRequestWatcher()
+    log.info("show-request watcher ok=%s", watcher.ok)
+    watcher.requested.connect(window.show_window)
+    watcher.start()
+    app.aboutToQuit.connect(watcher.stop)
 
     if not tray_mode:
         window.show()
 
     if state.settings.get("auto_start", True):
-        state.start_engine()
+        log.info("auto-starting engine")
+        started = state.start_engine()
+        log.info("engine started=%s running=%s", started, state.engine.running)
 
     # Everything built so far is long-lived. Freezing it keeps the
     # collector from rescanning it and stalling the audio callback, which
@@ -143,14 +144,11 @@ def main(argv: list[str] | None = None) -> int:
     gc.freeze()
     gc.set_threshold(50_000, 50, 50)
 
-    return app.exec()
+    log.info("entering event loop")
+    code = app.exec()
+    log.info("event loop returned %s", code)
+    return code
 
-
-def _on_second_launch(server: QLocalServer, window: MainWindow) -> None:
-    connection = server.nextPendingConnection()
-    if connection is not None:
-        connection.readyRead.connect(connection.deleteLater)
-    window.show_window()
 
 
 def _quit(app: QApplication, window: MainWindow, tray: TrayIcon | None) -> None:

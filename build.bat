@@ -14,12 +14,19 @@ echo Installing build dependencies...
 echo Generating icon...
 ".venv\Scripts\python.exe" packaging\make_icon.py || goto :fail
 
-echo Building AuraEQ.exe ...
+echo Building dist\AuraEQ\AuraEQ.exe (fast start, needs its folder) ...
 ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean ^
     --distpath dist --workpath build packaging\AuraEQ.spec || goto :fail
 
+echo Building dist-portable\AuraEQ.exe (single portable file) ...
+".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean ^
+    --distpath dist-portable --workpath build-portable ^
+    packaging\AuraEQ-portable.spec || goto :fail
+
 echo.
-echo Done:  dist\AuraEQ\AuraEQ.exe
+echo Done:
+echo   dist\AuraEQ\AuraEQ.exe          - install-style, starts fastest
+echo   dist-portable\AuraEQ.exe        - one file, copy anywhere
 exit /b 0
 
 :fail
