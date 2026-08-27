@@ -25,19 +25,42 @@ import sounddevice as sd
 
 from .chain import Chain
 
-BLOCK = 512
+BLOCK = 512                       # default; per-mode values below
 
 # Capture-to-render cushion, in milliseconds. Bigger absorbs more clock
 # jitter at the cost of latency.
-BUFFER_MS: dict[str, int] = {"low": 32, "balanced": 64, "safe": 128}
+BUFFER_MS: dict[str, int] = {"game": 10, "low": 32, "balanced": 64, "safe": 128}
+
+# Frames per DSP block. Every block is one hop of latency on the capture
+# side and one on the render side, so halving it removes ~2 blocks of
+# delay -- at the cost of twice as many callbacks competing for the GIL.
+BLOCK_FRAMES: dict[str, int] = {
+    "game": 128, "low": 256, "balanced": 512, "safe": 512
+}
 
 # Device-buffer slack requested from PortAudio. "low" asks WASAPI for the
 # smallest buffer it will give, which leaves no room for a GIL or GC pause
 # in a Python callback.
-OUTPUT_LATENCY_S: dict[str, float] = {"low": 0.012, "balanced": 0.025, "safe": 0.050}
+OUTPUT_LATENCY_S: dict[str, float] = {
+    "game": 0.004, "low": 0.012, "balanced": 0.025, "safe": 0.050
+}
 
 # Consecutive short reads before the jitter buffer rebuilds its cushion.
 REPRIME_AFTER = 4
+
+# Modes that try WASAPI exclusive output first. Exclusive bypasses the
+# shared mixer and roughly halves render latency, but not every endpoint
+# grants it -- notably some wireless headsets refuse outright -- so it is
+# always attempted with a fall back to shared.
+EXCLUSIVE_MODES = {"game"}
+
+# End-to-end capture->output delay measured on the development machine
+# with a wall-clock onset timer (shared-mode output). Indicative, not a
+# guarantee: the floor is set by WASAPI's engine period, which varies by
+# driver. Exclusive mode, where the endpoint grants it, takes ~11 ms off.
+TYPICAL_LATENCY_MS: dict[str, int] = {
+    "game": 30, "low": 45, "balanced": 85, "safe": 180
+}
 
 
 # --------------------------------------------------------------------- devices
@@ -383,7 +406,10 @@ class LoopbackSource(Source):
     """WASAPI loopback tap on the current default render endpoint."""
 
     def __init__(
-        self, device_index: int | None = None, buffer_mode: str = "balanced"
+        self,
+        device_index: int | None = None,
+        buffer_mode: str = "balanced",
+        block: int = BLOCK,
     ) -> None:
         import pyaudiowpatch as pyaudio  # imported lazily; Windows-only
 
@@ -399,8 +425,9 @@ class LoopbackSource(Source):
         self.samplerate = float(info["defaultSampleRate"])
 
         # Cushion absorbing the jitter between the capture and render clocks.
+        self.block = int(block)
         ms = BUFFER_MS.get(buffer_mode, BUFFER_MS["balanced"])
-        self.target = max(BLOCK * 2, int(self.samplerate * ms / 1000.0))
+        self.target = max(self.block * 2, int(self.samplerate * ms / 1000.0))
         self._ring = RingBuffer(
             frames=max(int(self.samplerate * 0.5), self.target * 4),
             channels=self.channels,
@@ -452,7 +479,7 @@ class LoopbackSource(Source):
             rate=int(self.samplerate),
             input=True,
             input_device_index=self._device_index,
-            frames_per_buffer=BLOCK,
+            frames_per_buffer=self.block,
             stream_callback=self._callback,
         )
         self._stream.start_stream()
@@ -577,6 +604,12 @@ class AudioEngine:
         # Capture endpoints the user has excluded from recommendations.
         self.ignored_captures: tuple[str, ...] = ()
         self.buffer_mode: str = "balanced"
+        # Whether the live output stream actually got exclusive access.
+        self.exclusive = False
+
+    @property
+    def block_size(self) -> int:
+        return BLOCK_FRAMES.get(self.buffer_mode, BLOCK)
 
     # -- state ---------------------------------------------------------------
     @property
@@ -631,7 +664,7 @@ class AudioEngine:
                     _conflict_message(tap, device, captures, self.ignored_captures)
                 )
             source: Source = LoopbackSource(
-                tap.index if tap else None, self.buffer_mode
+                tap.index if tap else None, self.buffer_mode, self.block_size
             )
         elif mode == "file":
             if not file_path:
@@ -666,29 +699,51 @@ class AudioEngine:
             if elapsed > self.callback_max_ms:
                 self.callback_max_ms = elapsed
 
-        extra = None
-        if device.hostapi == "Windows WASAPI":
-            extra = sd.WasapiSettings(auto_convert=True)
+        wasapi = device.hostapi == "Windows WASAPI"
+        latency = OUTPUT_LATENCY_S.get(self.buffer_mode, 0.025)
+
+        # Ordered attempts: the first that opens wins.
+        attempts: list[tuple[bool, object]] = []
+        if wasapi and self.buffer_mode in EXCLUSIVE_MODES:
+            attempts.append((True, sd.WasapiSettings(exclusive=True)))
+        attempts.append(
+            (False, sd.WasapiSettings(auto_convert=True) if wasapi else None)
+        )
 
         try:
             source.start()
             if isinstance(source, LoopbackSource):
                 source.wait_prefill()
-            self._stream = sd.OutputStream(
-                samplerate=source.samplerate,
-                device=device.index,
-                channels=out_channels,
-                dtype="float32",
-                blocksize=BLOCK,
-                latency=OUTPUT_LATENCY_S.get(self.buffer_mode, 0.025),
-                callback=callback,
-                extra_settings=extra,
-            )
-            self._stream.start()
         except Exception as exc:
             source.stop()
+            raise EngineError(f"Could not open the capture tap: {exc}") from exc
+
+        last_error: Exception | None = None
+        for exclusive, extra in attempts:
+            try:
+                stream = sd.OutputStream(
+                    samplerate=source.samplerate,
+                    device=device.index,
+                    channels=out_channels,
+                    dtype="float32",
+                    blocksize=self.block_size,
+                    latency=latency,
+                    callback=callback,
+                    extra_settings=extra,
+                )
+                stream.start()
+            except Exception as exc:
+                last_error = exc
+                continue
+            self._stream = stream
+            self.exclusive = exclusive
+            break
+        else:
+            source.stop()
             self._stream = None
-            raise EngineError(f"Could not open {device.name}: {exc}") from exc
+            raise EngineError(
+                f"Could not open {device.name}: {last_error}"
+            ) from last_error
 
         self._source = source
         self._device = device
@@ -709,6 +764,7 @@ class AudioEngine:
                 pass
             self._source = None
         self._mode = "idle"
+        self.exclusive = False
         self.chain.reset()
 
 

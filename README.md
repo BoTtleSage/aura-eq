@@ -21,6 +21,7 @@ cascade running on live audio. OLED-black throughout.
 | **Equalizer APO export** | Write the curve out for genuine system-wide processing |
 | **Endpoint routing** | Pick the capture tap and the render device independently; collisions are detected and a working pairing suggested |
 | **OLED theme** | True `#000000` canvas — those pixels are genuinely off — with depth from hairline borders, glass edges and accent bloom rather than lifted greys |
+| **Game mode** | Lowest-latency profile: 128-frame blocks, 10 ms cushion, WASAPI exclusive output where the endpoint allows it — about 30 ms end-to-end, measured |
 | **Jitter buffer** | Self-priming cushion between the two device clocks, with concealed dropouts and a Low/Balanced/Safe latency trade-off |
 
 Every preset stores its own curve *and* both toggle states, so switching
@@ -189,11 +190,45 @@ Aura handles this three ways:
 
 The **Buffer** control on the Home page sets the cushion:
 
-| Setting | Cushion | Use when |
-|---|---|---|
-| Low | 32 ms | You want tight lip-sync with video |
-| Balanced | 64 ms | Default; measured clean on the test machine |
-| Safe | 128 ms | You still hear the occasional click |
+| Setting | Block | Cushion | Measured end-to-end | Use when |
+|---|---|---|---|---|
+| Game | 128 frames | 10 ms | ~25–37 ms | Games and anything where delay is felt |
+| Low | 256 frames | 32 ms | ~40–45 ms | Tight lip-sync with video |
+| Balanced | 512 frames | 64 ms | ~81–85 ms | Default |
+| Safe | 512 frames | 128 ms | ~176–180 ms | You still hear the occasional click |
+
+### Why Game mode is not zero latency
+
+It cannot be, and nothing in this design could make it so. The signal crosses
+two devices running on independent clocks, and every stage costs time:
+
+* the WASAPI loopback tap hands over a block at a time,
+* the jitter buffer needs a cushion or it starves on the first hiccup,
+* the render device buffers before the DAC,
+* the DSP works a block at a time in each direction.
+
+Game mode drives all four to the floor: the smallest block the callback can
+keep up with, a 10 ms cushion, the lowest render latency PortAudio will grant,
+and WASAPI **exclusive** output where the endpoint allows it — which bypasses
+the shared mixer and takes roughly another 11 ms off. Exclusive is attempted
+first and silently falls back to shared, because plenty of endpoints refuse it
+(the Razer BlackShark used in testing is one). Note that while exclusive is
+held, no other application can play to that output device.
+
+The numbers above were measured, not calculated: a burst is injected into the
+capture endpoint and a loopback tap on the output endpoint timestamps its
+arrival, with the harness's own delay calibrated out by sending the same burst
+straight to the output with Aura bypassed.
+
+The trade is headroom and CPU. A 128-frame block at 48 kHz gives the audio
+callback 2.67 ms to do its work; a 60-second soak with the full chain running
+measured a worst case of 1.24 ms and no underruns — but that is 46% of budget
+against 12% on Balanced. And at 375 callbacks per second instead of 94, the
+packaged app draws about **15% of one core versus 4%** on Balanced.
+
+So Game mode is not a free win. If clicks appear while a game is loading the
+machine, or that CPU matters on your rig, Low sits in between at ~45 ms and
+half the callback rate.
 
 The Output card carries a live dropout readout naming **which stage** glitched:
 

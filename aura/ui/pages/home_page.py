@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from ... import autostart
 from ...dsp import apo
-from ...dsp.engine import BUFFER_MS
+from ...dsp.engine import BLOCK_FRAMES, BUFFER_MS, TYPICAL_LATENCY_MS
 from ...state import AppState
 from .. import icons, theme
 from ..widgets.common import Card, LevelMeter, SegmentedControl, StatusDot, caption
@@ -34,6 +34,7 @@ SOURCES = (
 AUDIO_FILTER = "Audio (*.wav *.flac *.ogg *.mp3 *.aiff *.aif);;All files (*)"
 
 BUFFER_CHOICES = (
+    ("game", "Game"),
     ("low", "Low"),
     ("balanced", "Balanced"),
     ("safe", "Safe"),
@@ -402,6 +403,8 @@ class HomePage(QWidget):
                 f"{engine.samplerate:.0f} Hz · {engine.chain.channels} ch · "
                 f"512-frame blocks ({512 / max(engine.samplerate, 1) * 1000:.1f} ms)"
             )
+            if engine.exclusive:
+                detail += " · exclusive"
             source = engine.source
             ring = getattr(source, "ring", None)
             if ring is not None and ring.underruns:
@@ -417,12 +420,25 @@ class HomePage(QWidget):
             self.meter_in.set_level(0.0)
             self.meter_out.set_level(0.0)
 
-        self.buffer_control.set_current(self.state.buffer_mode)
-        cushion = BUFFER_MS.get(self.state.buffer_mode, 64)
-        self.buffer_hint.setText(
-            f"{cushion} ms cushion between the capture and output devices. "
-            "Raise it if you hear clicks; lower it for tighter sync with video."
-        )
+        buffer_mode = self.state.buffer_mode
+        self.buffer_control.set_current(buffer_mode)
+        cushion = BUFFER_MS.get(buffer_mode, 64)
+        typical = TYPICAL_LATENCY_MS.get(buffer_mode, 85)
+        frames = BLOCK_FRAMES.get(buffer_mode, 512)
+        if buffer_mode == "game":
+            self.buffer_hint.setText(
+                f"Lowest delay this design allows: about {typical} ms "
+                f"end-to-end ({frames}-frame blocks, {cushion} ms cushion), and "
+                "exclusive output where the device grants it. Not zero — "
+                "capture, cushion and render buffers each cost time. Drop to "
+                "Low if you hear clicks under load."
+            )
+        else:
+            self.buffer_hint.setText(
+                f"About {typical} ms end-to-end ({frames}-frame blocks, "
+                f"{cushion} ms cushion). Raise it if you hear clicks; lower it "
+                "for tighter sync with video."
+            )
 
         self.file_widget.setVisible(mode == "file")
         last_file = self.state.settings.get("last_file") or ""
