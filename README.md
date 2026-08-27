@@ -40,18 +40,48 @@ its `accent` field; see `theme.ACCENT_SCHEMES`.
 
 ## Running it
 
+### From source
+
 ```bash
 run.bat
 ```
 
 First launch creates `.venv` and installs dependencies; afterwards it just
-starts the app. To run it manually:
+starts the app. Requires Python 3.10+ (built and tested on 3.14) and
+Windows 10/11.
+
+### Building the executable
 
 ```bash
-.venv\Scripts\python.exe -m aura
+build.bat
 ```
 
-Requires Python 3.10+ (built and tested on 3.14) and Windows 10/11.
+Produces `dist\AuraEQ\AuraEQ.exe` — no Python installation needed to run it.
+The build is one-dir rather than one-file on purpose: a one-file build unpacks
+~130 MB to a temp directory on *every* launch, which is the wrong trade for an
+app that starts with Windows.
+
+## Tray, autostart and background running
+
+Aura is tray-resident. The behaviour is configured on **Home → Startup and
+tray**:
+
+| Setting | Effect |
+|---|---|
+| Start processing on launch | Begins equalising immediately, no button press. On by default. |
+| Close to the notification area | The window's X hides it and processing continues. Use **Quit** on the tray icon to actually exit. |
+| Start with Windows | Registers a per-user login entry (no admin rights) that launches with `--tray`. |
+
+`AuraEQ.exe --tray` starts with no window at all — just the tray icon, with
+processing already running. That is what the login entry uses.
+
+Launching a second time doesn't start a rival engine fighting for the same
+endpoints; it surfaces the instance already running.
+
+While hidden, the meter loop stops painting — the engine runs on, but no time
+or GIL is spent on meters nobody is looking at. Engine errors become tray
+notifications rather than modal dialogs, so a problem at sign-in doesn't put a
+dialog in front of you before you've logged in properly.
 
 ## Audio sources
 

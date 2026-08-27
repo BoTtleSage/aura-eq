@@ -46,6 +46,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.state = state
         self._cursor_overridden = False
+        self.tray = None
+        # Set only by an explicit Quit; a plain close hides to the tray.
+        self._quitting = False
 
         self.setWindowTitle("Aura EQ")
         self.setWindowFlag(Qt.FramelessWindowHint, True)
@@ -133,6 +136,13 @@ class MainWindow(QMainWindow):
 
     # ----------------------------------------------------------------- ticks
     def _tick(self) -> None:
+        if not self.isVisible():
+            # Hidden in the tray: the engine runs on, but there is no
+            # point spending paint time or GIL on meters nobody sees.
+            error = self.state.engine.pop_error()
+            if error:
+                self._show_error(error)
+            return
         error = self.state.engine.pop_error()
         if error:
             self._show_error(error)
@@ -144,6 +154,13 @@ class MainWindow(QMainWindow):
             current.update_meters(snapshot, samplerate)
 
     def _show_error(self, message: str) -> None:
+        # A modal box at sign-in would defeat the point of a silent
+        # start, so while hidden the tray carries the message instead.
+        if not self.isVisible() and self.tray is not None and self.tray.isVisible():
+            self.tray.showMessage(
+                "Aura EQ", message.splitlines()[0], self.tray.icon(), 6000
+            )
+            return
         QMessageBox.warning(self, "Aura EQ", message)
 
     # ------------------------------------------------------ window behaviour
@@ -212,7 +229,36 @@ class MainWindow(QMainWindow):
             self.nav.set_maximized(self.isMaximized())
         super().changeEvent(event)
 
+    def attach_tray(self, tray) -> None:
+        self.tray = tray
+
+    def quit_app(self) -> None:
+        """Real exit, as opposed to closing the window to the tray."""
+        self._quitting = True
+        self.close()
+
+    def show_window(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
     def closeEvent(self, event) -> None:  # noqa: N802
+        hide_instead = (
+            not self._quitting
+            and self.tray is not None
+            and self.tray.isVisible()
+            and bool(self.state.settings.get("close_to_tray", True))
+        )
+        if hide_instead:
+            event.ignore()
+            self.hide()
+            self._apply_edge_cursor(None)
+            if not self.state.settings.get("tray_notified"):
+                self.state.settings["tray_notified"] = True
+                self.state._schedule_save()
+                self.tray.notify_hidden()
+            return
+
         self._timer.stop()
         self._apply_edge_cursor(None)
         QApplication.instance().removeEventFilter(self)

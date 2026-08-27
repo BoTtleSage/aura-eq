@@ -17,11 +17,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ... import autostart
 from ...dsp import apo
 from ...dsp.engine import BUFFER_MS
 from ...state import AppState
 from .. import icons, theme
 from ..widgets.common import Card, LevelMeter, SegmentedControl, StatusDot, caption
+from ..widgets.toggle import ToggleSwitch
 
 SOURCES = (
     ("system", "System audio"),
@@ -62,8 +64,9 @@ class HomePage(QWidget):
         grid.addWidget(self._build_hero(), 0, 0, 1, 2)
         grid.addWidget(self._build_source(), 1, 0)
         grid.addWidget(self._build_output(), 1, 1)
-        grid.addWidget(self._build_apo(), 2, 0, 1, 2)
-        grid.setRowStretch(3, 1)
+        grid.addWidget(self._build_startup(), 2, 0, 1, 2)
+        grid.addWidget(self._build_apo(), 3, 0, 1, 2)
+        grid.setRowStretch(4, 1)
 
         scroll.setWidget(page)
 
@@ -199,6 +202,92 @@ class HomePage(QWidget):
         card.body.addWidget(self.dropouts)
         card.body.addStretch(1)
         return card
+
+    def _build_startup(self) -> QWidget:
+        card = Card("Startup and tray", "power")
+
+        self.auto_start_switch = self._setting_row(
+            card,
+            "Start processing on launch",
+            "Begin equalising as soon as Aura opens, without pressing Start.",
+            bool(self.state.settings.get("auto_start", True)),
+            self._on_auto_start,
+        )
+        self.close_tray_switch = self._setting_row(
+            card,
+            "Close to the notification area",
+            "Closing the window keeps processing running in the tray. "
+            "Use Quit on the tray icon to exit properly.",
+            bool(self.state.settings.get("close_to_tray", True)),
+            self._on_close_to_tray,
+        )
+        self.login_switch = self._setting_row(
+            card,
+            "Start with Windows",
+            "Launches hidden in the tray at sign-in, with processing already "
+            "running. Writes a per-user entry; no admin rights needed.",
+            autostart.is_enabled(),
+            self._on_launch_at_login,
+        )
+        self.login_status = caption("")
+        card.body.addWidget(self.login_status)
+        self._refresh_login_status()
+        return card
+
+    def _setting_row(self, card, title, description, checked, handler):
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(16)
+
+        column = QVBoxLayout()
+        column.setSpacing(2)
+        label = QLabel(title)
+        label.setProperty("role", "body")
+        hint = QLabel(description)
+        hint.setProperty("role", "muted")
+        hint.setWordWrap(True)
+        column.addWidget(label)
+        column.addWidget(hint)
+        row.addLayout(column, 1)
+
+        switch = ToggleSwitch()
+        switch.setChecked(checked)
+        switch.toggled.connect(handler)
+        row.addWidget(switch, 0, Qt.AlignVCenter)
+
+        card.body.addWidget(holder)
+        return switch
+
+    def _on_auto_start(self, checked: bool) -> None:
+        self.state.settings["auto_start"] = bool(checked)
+        self.state._schedule_save()
+
+    def _on_close_to_tray(self, checked: bool) -> None:
+        self.state.settings["close_to_tray"] = bool(checked)
+        self.state._schedule_save()
+
+    def _on_launch_at_login(self, checked: bool) -> None:
+        if not autostart.set_enabled(bool(checked)):
+            QMessageBox.warning(
+                self,
+                "Start with Windows",
+                "Could not update the startup entry. Windows refused the "
+                "registry write.",
+            )
+            self.login_switch.setChecked(autostart.is_enabled())
+        self._refresh_login_status()
+
+    def _refresh_login_status(self) -> None:
+        if autostart.is_enabled():
+            self.login_status.setText(f"Registered as:  {autostart.registered_command()}")
+        elif autostart.is_frozen():
+            self.login_status.setText("")
+        else:
+            self.login_status.setText(
+                "Running from source — the entry would launch Python directly. "
+                "Build the .exe for a cleaner startup entry."
+            )
 
     def _build_apo(self) -> QWidget:
         card = Card("System-wide with Equalizer APO", "export")

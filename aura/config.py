@@ -37,7 +37,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ignored_captures": [],
     "buffer_mode": "balanced",   # low | balanced | safe
     "master_volume": 1.0,
-    "auto_start": False,
+    "auto_start": True,          # begin processing as soon as the app opens
+    "close_to_tray": True,       # closing the window hides it instead of quitting
+    "tray_notified": False,      # whether the "still running" hint has been shown
     "last_file": "",
     "page": "settings",
 }
